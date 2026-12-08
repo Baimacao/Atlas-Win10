@@ -139,7 +139,18 @@ function Get-AtlasDeclaredRequirement {
 function Test-AtlasDefenderPresent {
     # Windows Security's switches belong to the Defender service, so a PC without it
     # has none to turn off, whatever removed it.
-    return [bool](Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\WinDefend')
+    if (-not (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\WinDefend')) { return $false }
+    # A service key that's present but switched off means the service isn't running, so
+    # the switches it owns aren't either: Windows 10 removes cloud-delivered protection
+    # and automatic sample submission from Windows Security once Defender is disabled,
+    # leaving the registry values at their defaults with no way to change them.
+    # The platform's own DisableAntiSpyware is what says so.
+    try {
+        $platform = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Defender' -ErrorAction Stop
+    }
+    catch { return $true }
+    $disabled = $platform.PSObject.Properties.Name -contains 'DisableAntiSpyware' -and $platform.DisableAntiSpyware -eq 1
+    return -not $disabled
 }
 
 function Get-AtlasDefenderSwitch {
@@ -679,8 +690,27 @@ function Copy-AtlasPackageToStaging {
         }
     }
     Copy-Item -LiteralPath (Join-Path -Path $ExtractedRoot -ChildPath 'atlas.json') -Destination (Join-Path -Path $StagingRoot -ChildPath 'atlas.json') -Force
-    Copy-Item -LiteralPath (Join-Path -Path $ExtractedRoot -ChildPath 'Executables') -Destination (Join-Path -Path $StagingRoot -ChildPath 'Executables') -Recurse -Force
-    return Join-Path -Path $StagingRoot -ChildPath 'Executables'
+    $executables = Join-Path -Path $StagingRoot -ChildPath 'Executables'
+    Copy-Item -LiteralPath (Join-Path -Path $ExtractedRoot -ChildPath 'Executables') -Destination $executables -Recurse -Force
+    # Copy-Item leaves the invoking account as the owner of everything it writes. The
+    # native guard that reads this copy requires SYSTEM, Administrators or
+    # TrustedInstaller, and it checks each file as well as each directory, so the
+    # whole tree is stamped. Administrators is the owner the guard already accepts
+    # and the one the staging DACL is built around.
+    if (Test-Path -LiteralPath $executables -PathType Container) {
+        $owner = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+        $ownerName = $owner.Translate([Security.Principal.NTAccount]).Value
+        $stagingAcl = Get-Acl -LiteralPath $executables
+        $stagingAcl.SetOwner($owner)
+        Set-Acl -LiteralPath $executables -AclObject $stagingAcl
+        foreach ($staged in Get-ChildItem -LiteralPath $executables -Recurse -Force) {
+            $itemAcl = Get-Acl -LiteralPath $staged.FullName
+            if ($itemAcl.Owner -eq $ownerName) { continue }
+            $itemAcl.SetOwner($owner)
+            Set-Acl -LiteralPath $staged.FullName -AclObject $itemAcl
+        }
+    }
+    return $executables
 }
 
 function Remove-AtlasStagedPackage {

@@ -170,12 +170,26 @@ function Get-AtlasSendToItem {
     #>
     $sendToPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::SendTo)
     $systemPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::System)
-    if ([string]::IsNullOrWhiteSpace($sendToPath) -or
-        [string]::IsNullOrWhiteSpace($systemPath)) {
-        throw 'The current user Send-To directory or Windows System32 directory is unavailable.'
+    if ([string]::IsNullOrWhiteSpace($systemPath)) {
+        throw 'The Windows System32 directory is unavailable.'
     }
+    # GetFolderPath answers empty when the Send To folder doesn't exist, and a user who
+    # removed it has no items to change. Read the path the shell records instead, so an
+    # absent folder is an empty set rather than a failure of the whole install.
+    if ([string]::IsNullOrWhiteSpace($sendToPath)) {
+        $recorded = try {
+            (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -Name SendTo -ErrorAction Stop).SendTo
+        }
+        catch { '' }
+        if (-not [string]::IsNullOrWhiteSpace($recorded)) {
+            $sendToPath = [Environment]::ExpandEnvironmentVariables([string]$recorded)
+        }
+    }
+    $sendToMissing = [string]::IsNullOrWhiteSpace($sendToPath) -or -not (Test-Path -LiteralPath $sendToPath -PathType Container)
 
     $items = [ordered]@{ 'Removable Drives' = $null }
+    # No folder means no items, which every caller already treats as "not present".
+    if ($sendToMissing) { return $items }
     $sendToEntries = @(Get-ChildItem -LiteralPath $sendToPath -Force -ErrorAction Stop)
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in @($sendToEntries | Where-Object { $_.Extension -ieq '.lnk' })) {

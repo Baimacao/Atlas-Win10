@@ -984,6 +984,32 @@ Describe 'Front door requirements and staging' {
         @($results | Where-Object { -not $_.Passed -and $_.Blocking } | ForEach-Object Name) | Should -Be @($Name)
     }
 
+    Context 'Microsoft Defender that is present but disabled' {
+        # Windows 10 removes cloud-delivered protection and automatic sample submission
+        # from Windows Security once Defender is disabled, leaving SpyNetReporting at 2
+        # and SubmitSamplesConsent at 1 with no switch to change them. Reading those
+        # values as On would refuse every Windows 10 PC with Defender disabled, which is
+        # exactly the state a defender-disable installation leaves behind.
+        It 'counts a service key that is still there but disabled as no Defender' {
+            Mock Test-Path { $true }
+            Mock Get-ItemProperty { [pscustomobject]@{ DisableAntiSpyware = 1; DisableAntiVirus = 1 } } -ParameterFilter { $LiteralPath -eq 'HKLM:\SOFTWARE\Microsoft\Windows Defender' }
+            Test-AtlasDefenderPresent | Should -BeFalse
+        }
+        It 'still counts a running Defender as present' {
+            Mock Test-Path { $true }
+            Mock Get-ItemProperty { [pscustomobject]@{ DisableAntiSpyware = 0 } } -ParameterFilter { $LiteralPath -eq 'HKLM:\SOFTWARE\Microsoft\Windows Defender' }
+            Test-AtlasDefenderPresent | Should -BeTrue
+        }
+        It 'counts a Defender whose platform key cannot be read as present, so nothing is skipped' {
+            Mock Test-Path { $true }
+            Mock Get-ItemProperty { throw 'Access is denied.' } -ParameterFilter { $LiteralPath -eq 'HKLM:\SOFTWARE\Microsoft\Windows Defender' }
+            Test-AtlasDefenderPresent | Should -BeTrue
+        }
+        It 'counts a missing service key as no Defender' {
+            Mock Test-Path { $false }
+            Test-AtlasDefenderPresent | Should -BeFalse
+        }
+    }
     Context 'Windows Security without Microsoft Defender' {
         BeforeAll {
             $script:NoDefender = 'Z-Atlas-NoDefender-Package~31bf3856ad364e35~amd64~~5.0.0.0'

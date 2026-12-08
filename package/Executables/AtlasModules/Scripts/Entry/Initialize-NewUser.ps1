@@ -420,8 +420,18 @@ if ($setupMarker -lt 1) {
 
     $env:ATLAS_USER_CONTEXT = '1'
     try {
-        Invoke-AtlasDesktopCommand '4. Interface Tweaks\Context Menus\Windows 11\Old Context Menu (default).cmd'
-        Invoke-AtlasDesktopCommand '4. Interface Tweaks\File Explorer Customization\Gallery\Disable Gallery (default).cmd'
+        # Both launchers are Windows 11's: the classic context menu replaces Windows 11's
+        # compact one, and Gallery doesn't exist before it. On Windows 10 the install's
+        # version-specific cleanup removes them, so they're applied only when present.
+        foreach ($launcher in @(
+                '4. Interface Tweaks\Context Menus\Windows 11\Old Context Menu (default).cmd',
+                '4. Interface Tweaks\File Explorer Customization\Gallery\Disable Gallery (default).cmd'
+            )) {
+            $launcherPath = Join-Path (Join-Path $windir 'AtlasDesktop') $launcher
+            if (Test-Path -LiteralPath $launcherPath -PathType Leaf) {
+                Invoke-AtlasDesktopCommand $launcher
+            }
+        }
 
         Set-AtlasTheme -Path (Join-Path $windir 'Resources\Themes\atlas-v0.6.x-dark.theme')
         Set-AtlasThemeMru | Out-Null
