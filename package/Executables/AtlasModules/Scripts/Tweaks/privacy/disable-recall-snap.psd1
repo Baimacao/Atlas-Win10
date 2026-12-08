@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Disable Recall Snapshots'
     Description = 'Stops Recall saving snapshots of your screen.'
     Registry    = @(

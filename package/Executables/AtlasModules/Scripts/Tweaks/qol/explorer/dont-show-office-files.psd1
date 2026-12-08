@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Don''t Show Office Files'
     Description = 'Stops Home in File Explorer showing files from Office.com.'
     OnUpgrade   = 'Once'

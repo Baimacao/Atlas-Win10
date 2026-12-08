@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Use Compact Mode'
     Description = 'Uses compact view in File Explorer, which reduces the space between items.'
     OnUpgrade   = 'Once'

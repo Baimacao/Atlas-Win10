@@ -3,7 +3,7 @@
 This page explains which Windows releases Atlas installs on and builds ISOs from, and how Atlas checks a Windows version.
 It's for testers and maintainers, and for anyone who wants to know why Atlas Manager refused a version of Windows.
 
-Atlas installs on, and builds ISOs from, Windows 11 releases in Microsoft's public General Availability release history, and the hotpatches in its hotpatch calendar.
+Atlas installs on, and builds ISOs from, Windows releases in Microsoft's public General Availability release history, and the hotpatches in the Windows 11 hotpatch calendar.
 Only public releases qualify because they're fixed builds that every PC gets the same way through Windows Update, so a check on one PC holds for another.
 Insider, Canary, Dev, Beta and Release Preview builds can change the components, services and settings Atlas relies on without notice, and a later public release can differ from them.
 
@@ -13,9 +13,13 @@ Insider, Canary, Dev, Beta and Release Preview builds can change the components,
 | --- | --- | --- |
 | Windows 11 25H2 | `26200` | Supported |
 | Windows 11 26H2 | `26300` | Supported |
+| Windows 10 22H2 | `19045` | Supported |
 
 **Supported** means the build is in `supportedBuilds` in `package/atlas.json` (see the [package format](package-format.md#the-manifest)) and in the release catalog's `supportedReleases`, so Atlas installs on that build's public revisions and builds ISOs from them.
 Atlas Manager can move a PC on an earlier release to a supported one first ([Moving Windows to a newer release](windows-transition.md)).
+
+Windows 10 and Windows 11 are published on separate pages, and only the Windows 11 page carries a hotpatch calendar.
+Each supported build therefore records the product it belongs to, in `supportedReleases[].product`, and each product records its own page, commit, SHA-256 and update time in `sources`.
 
 The build number alone isn't enough: Insider flights have used these numbers too.
 Atlas Manager reads the running system's build and update revision (UBR).
@@ -53,9 +57,9 @@ Microsoft documents [servicing ARM64 images from an AMD64 technician PC](https:/
 ## Online lookup
 
 The bundled [release catalog](#updating-the-catalog) decides most versions offline.
-When it doesn't list a revision, Atlas asks for the Markdown form of [Microsoft's Windows 11 release information](https://learn.microsoft.com/windows/release-health/windows11-release-information):
+When it doesn't list a revision, Atlas asks for the Markdown form of that build's product page: [Windows 11 release information](https://learn.microsoft.com/windows/release-health/windows11-release-information) for a Windows 11 build, and [Windows 10 release information](https://learn.microsoft.com/windows/release-health/release-information) for a Windows 10 one.
 
-- Only the General Availability tables and the hotpatch calendar of the supported releases are accepted.
+- Only the General Availability tables of the supported releases are accepted, plus the hotpatch calendar where the page has one.
 - The request has a 15-second deadline and a 1 MiB body limit.
   Unexpected content or malformed General Availability tables give `Unknown`.
 - A hotpatch calendar that can't be read adds nothing, and the General Availability tables decide on their own.
@@ -99,17 +103,19 @@ From the repository root in PowerShell 7:
 ./tools/dev/Update-WindowsReleaseCatalog.ps1 -Refresh
 ```
 
-For a repeatable update from a saved official Markdown response:
+For a repeatable update from a saved official Markdown response, one page for each product the requested builds cover:
 
 ```powershell
-./tools/dev/Update-WindowsReleaseCatalog.ps1 -MarkdownPath '<saved response>' -AsOfDate '<yyyy-MM-dd>'
+./tools/dev/Update-WindowsReleaseCatalog.ps1 -MarkdownPath @{ 'Windows 11' = '<saved Windows 11 response>'; 'Windows 10' = '<saved Windows 10 response>' } -AsOfDate '<yyyy-MM-dd>'
 ```
+
+`-Build` selects which builds to catalogue and defaults to every build Atlas supports, so pass it to catalogue one product alone.
 
 Review the JSON diff:
 
-- The catalog records the source URL, document commit, SHA-256 of the response, update timestamp and cutoff date.
+- The catalog records each product's source URL, document commit where the response carries one, SHA-256 of the response and update timestamp, plus the cutoff date.
   It also records each release's version, date, update type and KB reference.
-  Schema 2 declares the supported release and build pairs separately from the full-version rows.
+  Schema 3 declares the supported release and build pairs separately from the full-version rows, each naming its product.
 - Hotpatches are in their own `hotpatches` list, with the same fields.
   They count as released, but never as the newest listed revision of a build.
   The script refuses a version listed both as a release and as a hotpatch.

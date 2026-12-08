@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Disable File Explorer Home'
     Description = 'Removes Home from File Explorer and opens File Explorer to This PC.'
     OnUpgrade   = 'Once'

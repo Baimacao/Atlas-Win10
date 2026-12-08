@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Show More Pins in Start'
     Description = 'Shows more pins in Start and fewer recommendations.'
     OnUpgrade   = 'Once'

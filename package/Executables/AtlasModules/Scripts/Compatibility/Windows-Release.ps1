@@ -7,15 +7,69 @@
 # install, and Atlas Manager's elevated ISO worker (Build-Iso.ps1) checks the chosen media
 # with it. tools/dev/Update-WindowsReleaseCatalog.ps1 uses it to refresh
 # windows-releases.json.
+#
+# Windows 10 and Windows 11 are published on separate pages, and only the Windows 11 page
+# carries a hotpatch calendar. Every function that reads Microsoft's Markdown therefore
+# takes the product it is reading for, and picks the page from it.
+# The Windows products Atlas supports, in the order their pages are read. Each one names
+# the builds it covers, its release names and the page Microsoft publishes them on. The
+# bundled catalog lists the same builds, and windows_release.rs reads it the same way.
+$script:AtlasWindowsProducts = @(
+    [pscustomobject]@{
+        Product = 'Windows 11'
+        Url     = 'https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information'
+        # Only Windows 11 publishes a hotpatch calendar.
+        HotpatchCalendar = 'Windows 11 hotpatch calendar'
+        Releases = @(
+            [pscustomobject]@{ Build = 26200; Name = '25H2' }
+            [pscustomobject]@{ Build = 26300; Name = '26H2' }
+        )
+    }
+    [pscustomobject]@{
+        Product = 'Windows 10'
+        Url     = 'https://learn.microsoft.com/en-us/windows/release-health/release-information'
+        HotpatchCalendar = $null
+        Releases = @(
+            [pscustomobject]@{ Build = 19045; Name = '22H2' }
+        )
+    }
+)
+
+# The product a build belongs to, or $null when Atlas doesn't support the build.
+function Get-AtlasWindowsProductForBuild {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$Build)
+    foreach ($product in $script:AtlasWindowsProducts) {
+        if (@($product.Releases.build) -contains $Build) { return $product }
+    }
+    $null
+}
+
+# Every supported build, in the order the products list them.
+function Get-AtlasWindowsSupportedBuild {
+    [CmdletBinding()]
+    param()
+    @(foreach ($product in $script:AtlasWindowsProducts) { @($product.Releases.build) })
+}
+
+# The release name Microsoft's page heads a build's section with.
+function Get-AtlasWindowsReleaseName {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$Build)
+    $product = Get-AtlasWindowsProductForBuild -Build $Build
+    if (-not $product) { throw "Windows build $Build is not one Atlas supports." }
+    @($product.Releases | Where-Object Build -eq $Build)[0].Name
+}
+
 function ConvertFrom-AtlasWindowsReleaseMarkdown {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Markdown,
         [datetime]$AsOfDate = [datetime]::UtcNow.Date,
-        [ValidateSet(26200,26300)][int]$Build = 26200
+        [Parameter(Mandatory)][int]$Build
     )
     $Markdown = $Markdown.Replace("`r`n", "`n")
-    $releaseName = if ($Build -eq 26200) { '25H2' } else { '26H2' }
+    $releaseName = Get-AtlasWindowsReleaseName -Build $Build
     $headingText = [regex]::Escape("Version $releaseName (OS build $Build)")
     $heading = [regex]::Match($Markdown, "(?m)^\s*(?:\*\*|#{1,6}\s*)?$headingText(?:\*\*)?\s*$")
     if (-not $heading.Success) { throw "The official $releaseName release section is missing." }
@@ -63,11 +117,14 @@ function ConvertFrom-AtlasWindowsHotpatchMarkdown {
     param(
         [Parameter(Mandatory)][string]$Markdown,
         [datetime]$AsOfDate = [datetime]::UtcNow.Date,
-        [ValidateSet(26200,26300)][int]$Build = 26200
+        [Parameter(Mandatory)][int]$Build
     )
     $Markdown = $Markdown.Replace("`r`n", "`n")
-    $releaseName = if ($Build -eq 26200) { '25H2' } else { '26H2' }
-    $calendar = [regex]::Match($Markdown, '(?m)^\s*#{1,2} +Windows 11 hotpatch calendar\s*$')
+    $product = Get-AtlasWindowsProductForBuild -Build $Build
+    # Only the Windows 11 page carries a calendar; a product without one has no hotpatches.
+    if (-not $product -or -not $product.HotpatchCalendar) { return @() }
+    $releaseName = Get-AtlasWindowsReleaseName -Build $Build
+    $calendar = [regex]::Match($Markdown, '(?m)^\s*#{1,2} +' + [regex]::Escape($product.HotpatchCalendar) + '\s*$')
     if (-not $calendar.Success) { return @() }
     $section = $Markdown.Substring($calendar.Index + $calendar.Length)
     $nextHeading = [regex]::Match($section, '(?m)^\s*#{1,2} ')
@@ -128,8 +185,8 @@ function New-AtlasWindowsReleaseRequest {
 
 function Get-AtlasWindowsReleaseMarkdown {
     [CmdletBinding()]
-    param()
-    $uri = [uri]'https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information'
+    param([uri]$Uri = [uri]'https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information')
+    $uri = $Uri
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $timeoutMs = 15000
     $limit = 1MB
@@ -186,10 +243,11 @@ function Get-AtlasWindowsReleaseStatus {
         [switch]$NoRefresh
     )
     if ($BuildLabEx -match '(?i)(?:^|[._-])prerelease(?:[._-]|$)') { return 'Preview' }
-    if ($Version.Major -ne 10 -or $Version.Minor -ne 0 -or $Version.Build -notin @(26200,26300) -or $Version.Revision -lt 1) { return 'Unknown' }
+    $product = Get-AtlasWindowsProductForBuild -Build $Version.Build
+    if ($Version.Major -ne 10 -or $Version.Minor -ne 0 -or -not $product -or $Version.Revision -lt 1) { return 'Unknown' }
     try {
         $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-releases.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-        if ($catalog.schemaVersion -eq 2 -and @($catalog.supportedReleases.build) -contains $Version.Build) {
+        if ($catalog.schemaVersion -eq 3 -and @($catalog.supportedReleases.build) -contains $Version.Build) {
             # Hotpatches count as released too, but never as the newest revision below.
             $hotpatches = if ($catalog.PSObject.Properties['hotpatches']) { @($catalog.hotpatches) } else { @() }
             foreach ($release in @(@($catalog.releases) + $hotpatches)) {
@@ -208,20 +266,26 @@ function Get-AtlasWindowsReleaseStatus {
     } catch { Write-Verbose "The bundled Windows release catalog could not be read: $_" }
     if ($NoRefresh) { return 'Unknown' }
     try {
+        # One entry per product, so a page that fails to load only leaves its own
+        # product's versions unknown rather than every product's.
         $cached = Get-Variable -Name AtlasWindowsReleasedVersions -Scope Script -ErrorAction SilentlyContinue
-        if ($null -eq $cached) {
-            $markdown = Get-AtlasWindowsReleaseMarkdown
-            $releases = @(foreach ($build in 26200,26300) { ConvertFrom-AtlasWindowsReleaseMarkdown -Markdown $markdown -Build $build })
-            $versions = @($releases | ForEach-Object { $_.version })
+        if ($null -eq $cached) { $script:AtlasWindowsReleasedVersions = @{}; $cached = $null }
+        if (-not $script:AtlasWindowsReleasedVersions.ContainsKey($product.Product)) {
+            $markdown = Get-AtlasWindowsReleaseMarkdown -Uri ([uri]$product.Url)
+            $versions = @(foreach ($family in @($product.Releases)) {
+                foreach ($release in @(ConvertFrom-AtlasWindowsReleaseMarkdown -Markdown $markdown -Build $family.Build)) { $release.version }
+            })
             # Hotpatches only add to the General Availability releases: a calendar that
             # can't be read leaves them as they are.
             try {
-                $hotpatches = @(foreach ($build in 26200,26300) { ConvertFrom-AtlasWindowsHotpatchMarkdown -Markdown $markdown -Build $build })
-                $versions += @($hotpatches | ForEach-Object { $_.version })
+                foreach ($family in @($product.Releases)) {
+                    $versions += @(ConvertFrom-AtlasWindowsHotpatchMarkdown -Markdown $markdown -Build $family.Build | ForEach-Object { $_.version })
+                }
             } catch { Write-Verbose "Microsoft's hotpatch calendar couldn't be read, so only General Availability releases count: $_" }
-            $script:AtlasWindowsReleasedVersions = $versions
+            $script:AtlasWindowsReleasedVersions[$product.Product] = $versions
         }
-        if ($script:AtlasWindowsReleasedVersions -contains $Version.ToString()) { return 'Released' }
+        $versions = $script:AtlasWindowsReleasedVersions[$product.Product]
+        if ($versions -contains $Version.ToString()) { return 'Released' }
         # Read, but left out: most often a Release Preview build, or an update the
         # page doesn't list yet.
         return 'Unlisted'

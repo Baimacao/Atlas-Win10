@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Disable Click To Do'
     Description = 'Turns off Click To Do, the AI feature that suggests actions for what''s on your screen.'
     Registry    = @(

@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Hide Gallery in File Explorer'
     Description = 'Hides Gallery from the File Explorer navigation pane.'
     OnUpgrade   = 'Once'

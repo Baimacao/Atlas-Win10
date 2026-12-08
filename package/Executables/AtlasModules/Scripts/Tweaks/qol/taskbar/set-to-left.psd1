@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Set Taskbar to Align Left'
     Description = 'Aligns the taskbar to the left instead of the centre.'
     OnUpgrade   = 'Once'

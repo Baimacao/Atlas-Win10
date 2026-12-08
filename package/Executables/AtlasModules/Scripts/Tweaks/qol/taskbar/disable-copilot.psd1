@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Disable Microsoft Copilot'
     Description = 'Sets the policy that removes the Microsoft Copilot app on editions that honour it. The install removes the Copilot app and its taskbar pin separately.'
     Registry    = @(

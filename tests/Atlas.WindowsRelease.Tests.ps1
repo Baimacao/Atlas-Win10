@@ -68,6 +68,32 @@ Hotpatching is not available on Windows 11, version 26H1.
 | November | 2026.11 B | Hotpatch | 2026-11-10 | 26100.9911 | [KB5132043](https://support.microsoft.com/help/5132043) |
 "@
     }
+    # Microsoft's Windows 10 page, which is separate from the Windows 11 one and has no
+    # hotpatch calendar. Its 22H2 section carries the rows the release policy reads.
+    function New-Windows10MarkdownFixture {
+        param([string]$Version = '19045.7850', [string]$Date = '2026-11-13')
+        @"
+---
+title: Windows 10 - release information | Microsoft Learn
+updated_at: 2026-11-19T20:23:00.0000000Z
+---
+
+## Windows 10 release history
+
+**Version 22H2 (OS build 19045)**
+
+| Servicing option | Update type | Availability date | Build | KB article |
+| --- | --- | --- | --- | --- |
+| General Availability Channel | 2026-11 OOB | $Date | $Version | [KB5136493](https://support.microsoft.com/help/5136493) |
+| General Availability Channel | 2026-11 B | 2026-11-10 | 19045.7846 | [KB5131096](https://support.microsoft.com/help/5131096) |
+
+**Version 21H2 (OS build 19044)** - End of updates
+
+| Servicing option | Update type | Availability date | Build | KB article |
+| --- | --- | --- | --- | --- |
+| General Availability Channel | 2023-06 B | 2023-06-13 | 19044.3086 | [KB5021233](https://support.microsoft.com/help/5021233) |
+"@
+    }
     function New-ReleaseResponseFixture {
         param([string]$Text, [int]$Status = 200, [long]$Length = -1, [string]$Location = '')
         $response = [pscustomobject]@{
@@ -95,33 +121,76 @@ Describe 'Windows release catalog parser' {
         { ConvertFrom-AtlasWindowsReleaseMarkdown (New-ReleaseMarkdownFixture) -Build 26300 -AsOfDate ([datetime]'2026-09-28') } | Should -Throw '*No published*'
     }
     It 'accepts a public optional preview update and excludes other channels and sections' {
-        $rows = @(ConvertFrom-AtlasWindowsReleaseMarkdown (New-ReleaseMarkdownFixture) -AsOfDate ([datetime]'2026-09-07'))
+        $rows = @(ConvertFrom-AtlasWindowsReleaseMarkdown (New-ReleaseMarkdownFixture) -Build 26200 -AsOfDate ([datetime]'2026-09-07'))
         $rows.Count | Should -Be 1
         $rows[0].version | Should -Be '10.0.26200.9999'
         $rows[0].updateType | Should -Be '2025-09 D'
     }
     It 'handles both CRLF and LF without leaking rows from the next section' {
         $markdown = (New-ReleaseMarkdownFixture).Replace("`r`n", "`n")
-        @(ConvertFrom-AtlasWindowsReleaseMarkdown $markdown).Count | Should -Be 1
-        @(ConvertFrom-AtlasWindowsReleaseMarkdown ($markdown.Replace("`n", "`r`n"))).Count | Should -Be 1
+        @(ConvertFrom-AtlasWindowsReleaseMarkdown $markdown -Build 26200).Count | Should -Be 1
+        @(ConvertFrom-AtlasWindowsReleaseMarkdown ($markdown.Replace("`n", "`r`n")) -Build 26200).Count | Should -Be 1
     }
     It 'does not accept a future release merely because it is in the table' {
-        { ConvertFrom-AtlasWindowsReleaseMarkdown (New-ReleaseMarkdownFixture -Date '2099-01-01') } | Should -Throw '*No published*'
+        { ConvertFrom-AtlasWindowsReleaseMarkdown (New-ReleaseMarkdownFixture -Date '2099-01-01') -Build 26200 } | Should -Throw '*No published*'
     }
     It 'rejects malformed GA versions rather than silently omitting them' {
-        { ConvertFrom-AtlasWindowsReleaseMarkdown (New-ReleaseMarkdownFixture -Version 'not-a-build') } | Should -Throw '*malformed*'
+        { ConvertFrom-AtlasWindowsReleaseMarkdown (New-ReleaseMarkdownFixture -Version 'not-a-build') -Build 26200 } | Should -Throw '*malformed*'
     }
     It 'requires the expected official section and table format' {
-        { ConvertFrom-AtlasWindowsReleaseMarkdown ((New-ReleaseMarkdownFixture).Replace('Version 25H2', 'Version 99H9')) } | Should -Throw '*section is missing*'
-        { ConvertFrom-AtlasWindowsReleaseMarkdown ((New-ReleaseMarkdownFixture).Replace('Servicing option', 'Unreviewed column')) } | Should -Throw '*unexpected format*'
+        { ConvertFrom-AtlasWindowsReleaseMarkdown ((New-ReleaseMarkdownFixture).Replace('Version 25H2', 'Version 99H9')) -Build 26200 } | Should -Throw '*section is missing*'
+        { ConvertFrom-AtlasWindowsReleaseMarkdown ((New-ReleaseMarkdownFixture).Replace('Servicing option', 'Unreviewed column')) -Build 26200 } | Should -Throw '*unexpected format*'
     }
     It 'rejects off-origin KB references' {
-        { ConvertFrom-AtlasWindowsReleaseMarkdown ((New-ReleaseMarkdownFixture).Replace('https://support.microsoft.com/', 'https://example.invalid/')) } | Should -Throw '*KB reference*'
+        { ConvertFrom-AtlasWindowsReleaseMarkdown ((New-ReleaseMarkdownFixture).Replace('https://support.microsoft.com/', 'https://example.invalid/')) -Build 26200 } | Should -Throw '*KB reference*'
     }
     It 'rejects duplicate versions that would make the release evidence ambiguous' {
         $markdown = New-ReleaseMarkdownFixture
         $row = @($markdown -split '\r?\n' | Where-Object { $_ -match '^\| General Availability Channel.*26200\.9999' })[0]
-        { ConvertFrom-AtlasWindowsReleaseMarkdown ($markdown.Replace($row, "$row`n$row")) } | Should -Throw '*Duplicate release*'
+        { ConvertFrom-AtlasWindowsReleaseMarkdown ($markdown.Replace($row, "$row`n$row")) -Build 26200 } | Should -Throw '*Duplicate release*'
+    }
+}
+
+Describe 'Windows 10 support' {
+    It 'names the product each supported build belongs to' {
+        Get-AtlasWindowsSupportedBuild | Should -Be @(26200, 26300, 19045)
+        (Get-AtlasWindowsProductForBuild -Build 19045).Product | Should -Be 'Windows 10'
+        (Get-AtlasWindowsProductForBuild -Build 26200).Product | Should -Be 'Windows 11'
+        (Get-AtlasWindowsProductForBuild -Build 26300).Product | Should -Be 'Windows 11'
+        Get-AtlasWindowsProductForBuild -Build 26100 | Should -BeNullOrEmpty
+    }
+    It 'names the release each build is published under' {
+        Get-AtlasWindowsReleaseName -Build 19045 | Should -Be '22H2'
+        Get-AtlasWindowsReleaseName -Build 26200 | Should -Be '25H2'
+        Get-AtlasWindowsReleaseName -Build 26300 | Should -Be '26H2'
+        { Get-AtlasWindowsReleaseName -Build 26100 } | Should -Throw '*not one Atlas supports*'
+    }
+    It 'reads 22H2 rows from the Windows 10 page' {
+        $rows = @(ConvertFrom-AtlasWindowsReleaseMarkdown (New-Windows10MarkdownFixture) -Build 19045 -AsOfDate ([datetime]'2026-11-30'))
+        $rows.version | Should -Be @('10.0.19045.7846', '10.0.19045.7850')
+        $rows[1].kb | Should -Be 'KB5136493'
+        $rows[1].updateType | Should -Be '2026-11 OOB'
+    }
+    It 'leaves out a 22H2 update that is not available yet' {
+        $rows = @(ConvertFrom-AtlasWindowsReleaseMarkdown (New-Windows10MarkdownFixture) -Build 19045 -AsOfDate ([datetime]'2026-11-12'))
+        $rows.version | Should -Be @('10.0.19045.7846')
+    }
+    It 'reports a build the catalog does not list as unknown, never as an Insider build' {
+        $rows = @(ConvertFrom-AtlasWindowsReleaseMarkdown (New-Windows10MarkdownFixture) -Build 19045 -AsOfDate ([datetime]'2026-11-30'))
+        $rows.version | Should -Not -Contain '10.0.19044.3086' -Because 'only the requested build''s section is read'
+    }
+    It 'has no hotpatch calendar on the Windows 10 page' {
+        # The Windows 10 page carries none, so a Windows 10 build contributes none even
+        # when the Markdown it is handed is the Windows 11 page, calendar and all.
+        @(ConvertFrom-AtlasWindowsHotpatchMarkdown (New-HotpatchMarkdownFixture) -Build 19045).Count | Should -Be 0
+    }
+    It 'counts a Windows 10 release from the bundled catalog offline' {
+        $catalog = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $policy) 'windows-releases.json') -Raw | ConvertFrom-Json
+        $catalog.products | Should -Contain 'Windows 10'
+        @($catalog.supportedReleases | Where-Object product -eq 'Windows 10').build | Should -Be @(19045)
+        $newest = @($catalog.releases | ForEach-Object { [version]$_.version } | Where-Object Build -eq 19045 | Sort-Object) | Select-Object -Last 1
+        $newest | Should -Not -BeNullOrEmpty
+        Get-AtlasWindowsReleaseStatus -Version $newest -NoRefresh | Should -Be 'Released'
     }
 }
 
@@ -171,8 +240,12 @@ Describe 'Windows hotpatch eligibility' {
         $null = New-Item -ItemType Directory -Path $hotpatchRoot
         Copy-Item -LiteralPath $policy -Destination $hotpatchRoot
         $catalog = [ordered]@{
-            schemaVersion = 2
-            supportedReleases = @([ordered]@{ release = '25H2'; build = 26200 }, [ordered]@{ release = '26H2'; build = 26300 })
+            schemaVersion = 3
+            products = @('Windows 11')
+            supportedReleases = @(
+                [ordered]@{ release = '25H2'; build = 26200; product = 'Windows 11' }
+                [ordered]@{ release = '26H2'; build = 26300; product = 'Windows 11' }
+            )
             releases = @(foreach ($build in '26200.100', '26200.200', '26200.300') {
                 [ordered]@{ version = "10.0.$build"; availableDate = '2025-10-14' }
             })
@@ -227,8 +300,12 @@ Describe 'Windows release eligibility' {
         $null = New-Item -ItemType Directory -Path $fixtureRoot
         Copy-Item -LiteralPath $policy -Destination $fixtureRoot
         $catalog = [ordered]@{
-            schemaVersion = 2
-            supportedReleases = @([ordered]@{ release = '25H2'; build = 26200 }, [ordered]@{ release = '26H2'; build = 26300 })
+            schemaVersion = 3
+            products = @('Windows 11')
+            supportedReleases = @(
+                [ordered]@{ release = '25H2'; build = 26200; product = 'Windows 11' }
+                [ordered]@{ release = '26H2'; build = 26300; product = 'Windows 11' }
+            )
             releases = @(foreach ($build in '26200.100', '26200.200', '26200.300', '26300.100', '26300.200') {
                 [ordered]@{ version = "10.0.$build"; availableDate = '2025-10-14' }
             })
@@ -365,6 +442,37 @@ Describe 'Reviewed release catalog regeneration' {
         $script:generator = Join-Path $PSScriptRoot '../tools/dev/Update-WindowsReleaseCatalog.ps1'
         $script:markdownPath = Join-Path $TestDrive 'release-source.md'
         [IO.File]::WriteAllText($markdownPath, (New-ReleaseMarkdownFixture), [Text.UTF8Encoding]::new($false))
+        # The generator takes one saved page per product, which a parameter list on a
+        # -File invocation can't carry, so each run goes through a wrapper script that
+        # still starts a separate process: maintainers run it that way, and each process
+        # orders an unordered hashtable differently.
+        function Invoke-CatalogGenerator {
+            param(
+                [string[]]$Product,
+                [string[]]$Source,
+                [string]$AsOfDate,
+                [int[]]$Build,
+                [string]$OutputPath
+            )
+            $entries = foreach ($index in 0..($Product.Count - 1)) {
+                "    '$($Product[$index])' = '$($Source[$index])'"
+            }
+            $buildLine = if ($Build) { "    Build = @($($Build -join ', '))" } else { '' }
+            $wrapper = Join-Path $TestDrive ('generate-' + [guid]::NewGuid().ToString('N') + '.ps1')
+            $lines = @(
+                '$generatorArgs = @{'
+                "    MarkdownPath = @{"
+                ($entries -join "`n")
+                "    }"
+                ($buildLine | Where-Object { $_ })
+                "    AsOfDate = '$AsOfDate'"
+                "    OutputPath = '$OutputPath'"
+                "}"
+                "& '$($script:generator)' @generatorArgs"
+            )
+            [IO.File]::WriteAllText($wrapper, ($lines -join "`n"), [Text.UTF8Encoding]::new($false))
+            & $script:AtlasTestToolsHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $wrapper 2>&1
+        }
     }
     It 'reproduces identical catalog bytes from the same saved source and cutoff' {
         $first = Join-Path $TestDrive 'first.json'
@@ -372,7 +480,7 @@ Describe 'Reviewed release catalog regeneration' {
         # Separate PowerShell 7 processes, as maintainers run it: each orders an unordered
         # hashtable differently.
         foreach ($path in $first, $second) {
-            $output = & $script:AtlasTestToolsHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $generator -MarkdownPath $markdownPath -AsOfDate '2026-09-07' -Build 26200 -OutputPath $path 2>&1
+            $output = Invoke-CatalogGenerator -Product 'Windows 11' -Source $markdownPath -AsOfDate '2026-09-07' -Build 26200 -OutputPath $path
             $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
         }
         (Get-FileHash $first).Hash | Should -Be (Get-FileHash $second).Hash
@@ -386,15 +494,19 @@ Describe 'Reviewed release catalog regeneration' {
     }
     It 'generates both supported release families with the same provenance' {
         $catalogPath = Join-Path $TestDrive 'both.json'
-        $output = & $script:AtlasTestToolsHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $generator -MarkdownPath $markdownPath -AsOfDate '2026-09-30' -OutputPath $catalogPath 2>&1
+        # Only Windows 11's builds: this fixture holds that product's page alone.
+        $output = Invoke-CatalogGenerator -Product 'Windows 11' -Source $markdownPath -AsOfDate '2026-09-30' -Build 26200,26300 -OutputPath $catalogPath
         $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
         $catalog = Get-Content $catalogPath -Raw | ConvertFrom-Json
-        $catalog.schemaVersion | Should -Be 2
+        $catalog.schemaVersion | Should -Be 3
+        $catalog.products | Should -Be @('Windows 11')
         $catalog.supportedReleases.build | Should -Be @(26200,26300)
         $catalog.releases.version | Should -Be @('10.0.26200.9999','10.0.26300.9457','10.0.26300.9550')
-        $catalog.sourceCommit | Should -Be '0123456789012345678901234567890123456789'
-        $catalog.sourceSha256 | Should -Be (Get-FileHash $markdownPath -Algorithm SHA256).Hash
-        $catalog.updatedAt | Should -Be '2026-08-28T08:57:00.0000000Z'
+        # Each product records its own page, so the catalog says which one it was read from.
+        $catalog.sources.'Windows 11'.commit | Should -Be '0123456789012345678901234567890123456789'
+        $catalog.sources.'Windows 11'.sha256 | Should -Be (Get-FileHash $markdownPath -Algorithm SHA256).Hash
+        $catalog.sources.'Windows 11'.updatedAt | Should -Be '2026-08-28T08:57:00.0000000Z'
+        $catalog.sources.'Windows 11'.url | Should -Be 'https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information'
         $catalog.asOfDate | Should -Be '2026-09-30'
         @($catalog.hotpatches).Count | Should -Be 0
     }
@@ -402,7 +514,7 @@ Describe 'Reviewed release catalog regeneration' {
         $hotpatchSource = Join-Path $TestDrive 'hotpatch-source.md'
         [IO.File]::WriteAllText($hotpatchSource, (New-HotpatchMarkdownFixture), [Text.UTF8Encoding]::new($false))
         $catalogPath = Join-Path $TestDrive 'hotpatches.json'
-        $output = & $script:AtlasTestToolsHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $generator -MarkdownPath $hotpatchSource -AsOfDate '2026-11-20' -OutputPath $catalogPath 2>&1
+        $output = Invoke-CatalogGenerator -Product 'Windows 11' -Source $hotpatchSource -AsOfDate '2026-11-20' -Build 26200,26300 -OutputPath $catalogPath
         $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
         $catalog = Get-Content $catalogPath -Raw | ConvertFrom-Json
         $catalog.releases.version | Should -Be @('10.0.26200.9999', '10.0.26300.9457', '10.0.26300.9550')
@@ -417,7 +529,7 @@ Describe 'Reviewed release catalog regeneration' {
         $savedPreference = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            $output = & $script:AtlasTestToolsHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $generator -MarkdownPath $overlap -AsOfDate '2026-11-20' -OutputPath (Join-Path $TestDrive 'overlap.json') 2>&1
+            $output = Invoke-CatalogGenerator -Product 'Windows 11' -Source $overlap -AsOfDate '2026-11-20' -Build 26200,26300 -OutputPath (Join-Path $TestDrive 'overlap.json')
         }
         finally {
             $ErrorActionPreference = $savedPreference

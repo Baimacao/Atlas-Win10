@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Disable Dynamic Lighting'
     Description = 'Turns off Dynamic Lighting, which lets Windows control the RGB lighting on compatible devices.'
     OnUpgrade   = 'Once'

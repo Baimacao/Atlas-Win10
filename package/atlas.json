@@ -10,6 +10,10 @@
     {
       "build": 26300,
       "release": "26H2"
+    },
+    {
+      "build": 19045,
+      "release": "22H2"
     }
   ],
   "updatableFrom": [

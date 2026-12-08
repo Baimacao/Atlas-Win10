@@ -13,8 +13,6 @@ use serde::Deserialize;
 
 use super::system::SystemInfo;
 
-const SOURCE_URL: &str =
-    "https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information";
 /// The bundled list of public releases, shared with the PowerShell side.
 pub(super) const CATALOG: &str =
     include_str!("../../../package/Executables/AtlasModules/Scripts/Compatibility/windows-releases.json");
@@ -48,9 +46,41 @@ struct Release {
     available_date: String,
 }
 
-/// Supported builds and their release names; must match the catalog's
-/// supportedReleases.
-const BUILD_FAMILIES: &[(u32, &str)] = &[(26200, "25H2"), (26300, "26H2")];
+/// A Windows product Atlas supports: the builds it covers and the page
+/// Microsoft publishes its releases on. Windows 10 and Windows 11 have a page
+/// each, and only the Windows 11 page carries a hotpatch calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Product {
+    pub name: &'static str,
+    pub url: &'static str,
+    /// The heading over the hotpatch calendar, when the page has one.
+    pub hotpatch_calendar: Option<&'static str>,
+    /// The builds it covers and their release names, which must match the
+    /// catalog's supportedReleases.
+    pub families: &'static [(u32, &'static str)],
+}
+
+/// The products Atlas supports, in the order the catalog lists them.
+pub const PRODUCTS: &[Product] = &[
+    Product {
+        name: "Windows 11",
+        url: "https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information",
+        hotpatch_calendar: Some("Windows 11 hotpatch calendar"),
+        families: &[(26200, "25H2"), (26300, "26H2")],
+    },
+    Product {
+        name: "Windows 10",
+        url: "https://learn.microsoft.com/en-us/windows/release-health/release-information",
+        // Windows 10 reached end of support and publishes no hotpatch calendar.
+        hotpatch_calendar: None,
+        families: &[(19045, "22H2")],
+    },
+];
+
+/// The product a build belongs to, or `None` when Atlas doesn't support it.
+pub fn product_for_build(build: u32) -> Option<&'static Product> {
+    PRODUCTS.iter().find(|product| product.families.iter().any(|(family, _)| *family == build))
+}
 
 fn snapshot() -> &'static HashSet<String> {
     static SNAPSHOT: OnceLock<HashSet<String>> = OnceLock::new();
@@ -104,10 +134,11 @@ fn classify_with(
 }
 
 pub fn classify(build: u32, revision: u32, build_lab: &str) -> Status {
-    if !BUILD_FAMILIES.iter().any(|family| family.0 == build) || revision == 0 {
+    let Some(product) = product_for_build(build) else { return Status::Unknown };
+    if revision == 0 {
         return Status::Unknown;
     }
-    classify_with(&format!("10.0.{build}.{revision}"), build_lab, snapshot(), latest)
+    classify_with(&format!("10.0.{build}.{revision}"), build_lab, snapshot(), || latest(product))
 }
 
 struct CachedReleases {
@@ -115,12 +146,14 @@ struct CachedReleases {
     versions: HashSet<String>,
 }
 
-fn latest() -> Result<HashSet<String>> {
-    static CACHE: Mutex<Option<CachedReleases>> = Mutex::new(None);
+/// One cache entry per product: each product has its own page, so a page that
+/// can't be read only leaves that product's revisions unknown.
+fn latest(product: &'static Product) -> Result<HashSet<String>> {
+    static CACHE: Mutex<Vec<(&'static str, CachedReleases)>> = Mutex::new(Vec::new());
     // Held across the fetch, so concurrent checks share one request.
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(cached) = &*cache
-        && cached.checked_at.elapsed() < CACHE_FOR
+    if let Some((_, cached)) =
+        cache.iter().find(|(name, cached)| *name == product.name && cached.checked_at.elapsed() < CACHE_FOR)
     {
         return Ok(cached.versions.clone());
     }
@@ -130,7 +163,7 @@ fn latest() -> Result<HashSet<String>> {
         .http_status_as_error(true)
         .build();
     let mut response = ureq::Agent::new_with_config(config)
-        .get(SOURCE_URL)
+        .get(product.url)
         .header("User-Agent", super::releases::USER_AGENT)
         .header("Accept", "text/markdown")
         .call()
@@ -143,8 +176,9 @@ fn latest() -> Result<HashSet<String>> {
         "Release information was not Markdown"
     );
     let text = response.body_mut().with_config().limit(1024 * 1024).read_to_string()?;
-    let versions = parse_markdown(&text, chrono::Utc::now().date_naive())?;
-    *cache = Some(CachedReleases { checked_at: Instant::now(), versions: versions.clone() });
+    let versions = parse_markdown(&text, chrono::Utc::now().date_naive(), product)?;
+    cache.retain(|(name, _)| *name != product.name);
+    cache.push((product.name, CachedReleases { checked_at: Instant::now(), versions: versions.clone() }));
     Ok(versions)
 }
 
@@ -153,9 +187,9 @@ fn heading(line: &str) -> &str {
     line.trim().trim_start_matches('#').trim().trim_matches('*')
 }
 
-fn parse_markdown(text: &str, today: NaiveDate) -> Result<HashSet<String>> {
+fn parse_markdown(text: &str, today: NaiveDate, product: &Product) -> Result<HashSet<String>> {
     let mut versions = HashSet::new();
-    for &(build, release) in BUILD_FAMILIES {
+    for &(build, release) in product.families {
         let section = format!("Version {release} (OS build {build})");
         if text.lines().any(|line| heading(line) == section) {
             versions.extend(parse_release_section(text, today, build, &section)?);
@@ -164,7 +198,7 @@ fn parse_markdown(text: &str, today: NaiveDate) -> Result<HashSet<String>> {
     ensure!(!versions.is_empty(), "No supported public Windows release table found in Microsoft's response");
     // Only adds to the General Availability releases: a calendar that can't
     // be read leaves them as they are.
-    match parse_hotpatches(text, today) {
+    match parse_hotpatches(text, today, product) {
         Ok(hotpatches) => versions.extend(hotpatches),
         Err(error) => log::warn!(
             "Microsoft's hotpatch calendar couldn't be read, so only General Availability releases count: {error:#}"
@@ -172,9 +206,6 @@ fn parse_markdown(text: &str, today: NaiveDate) -> Result<HashSet<String>> {
     }
     Ok(versions)
 }
-
-/// The heading Microsoft puts over its hotpatch calendar.
-const HOTPATCH_CALENDAR: &str = "Windows 11 hotpatch calendar";
 
 /// The `Version <release> (OS build <build>)` a line names, bold or as a
 /// heading, without what follows it, such as the calendar year the hotpatch
@@ -193,7 +224,9 @@ fn version_heading(line: &str) -> Option<&str> {
 /// tables list already, and any other kind of row is left out. A calendar
 /// that's missing gives none; a row of a supported release that can't be
 /// read is an error, so a reworked calendar is never misread.
-fn parse_hotpatches(text: &str, today: NaiveDate) -> Result<HashSet<String>> {
+fn parse_hotpatches(text: &str, today: NaiveDate, product: &Product) -> Result<HashSet<String>> {
+    // Only a product whose page carries a calendar has hotpatches.
+    let Some(calendar) = product.hotpatch_calendar else { return Ok(HashSet::new()) };
     let mut versions = HashSet::new();
     let mut seen = HashSet::new();
     let mut inside = false;
@@ -205,14 +238,15 @@ fn parse_hotpatches(text: &str, today: NaiveDate) -> Result<HashSet<String>> {
             if inside {
                 break;
             }
-            inside = heading(line) == HOTPATCH_CALENDAR;
+            inside = heading(line) == calendar;
             continue;
         }
         if !inside {
             continue;
         }
         if let Some(version) = version_heading(line) {
-            prefix = BUILD_FAMILIES
+            prefix = product
+                .families
                 .iter()
                 .find(|(build, release)| version == format!("Version {release} (OS build {build})"))
                 .map(|(build, _)| format!("{build}."));
@@ -333,13 +367,15 @@ fn parse_release_section(text: &str, today: NaiveDate, build: u32, section: &str
 
 /// The release name of a build Atlas supports, such as "26H2".
 pub fn release_name(build: u32) -> Option<&'static str> {
-    BUILD_FAMILIES.iter().find(|family| family.0 == build).map(|family| family.1)
+    product_for_build(build)
+        .and_then(|product| product.families.iter().find(|family| family.0 == build))
+        .map(|family| family.1)
 }
 
 /// A move between Windows releases through Windows Update. Microsoft
 /// delivers it as an enablement package: the files are already there, and
 /// one restart switches the new release on. Kept apart from
-/// [`BUILD_FAMILIES`], which lists the builds Atlas supports, not the ones it
+/// [`PRODUCTS`], which lists the builds Atlas supports, not the ones it
 /// can move from.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Transition {
@@ -473,6 +509,16 @@ mod tests {
 
     type Refresh = fn() -> Result<HashSet<String>>;
 
+    /// The Windows 11 product, which most of these tests read for. Windows 10 has
+    /// its own page and is covered where the product split is what's under test.
+    fn windows11() -> &'static Product {
+        PRODUCTS.iter().find(|product| product.name == "Windows 11").unwrap()
+    }
+
+    fn windows10() -> &'static Product {
+        PRODUCTS.iter().find(|product| product.name == "Windows 10").unwrap()
+    }
+
     fn system(build: u32, edition: &str) -> SystemInfo {
         SystemInfo {
             build,
@@ -553,16 +599,97 @@ mod tests {
     #[test]
     fn the_catalog_lists_the_supported_build_families() {
         let catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
-        assert_eq!(catalog["schemaVersion"], 2);
+        assert_eq!(catalog["schemaVersion"], 3);
         let families: Vec<(u64, &str)> = catalog["supportedReleases"]
             .as_array()
             .unwrap()
             .iter()
             .map(|family| (family["build"].as_u64().unwrap(), family["release"].as_str().unwrap()))
             .collect();
-        let expected: Vec<(u64, &str)> =
-            BUILD_FAMILIES.iter().map(|&(build, release)| (u64::from(build), release)).collect();
+        // Every product's families. The catalog writes them in build order, so compare
+        // as sets rather than by the order the products happen to list them.
+        let mut expected: Vec<(u64, &str)> = PRODUCTS
+            .iter()
+            .flat_map(|product| product.families.iter())
+            .map(|&(build, release)| (u64::from(build), release))
+            .collect();
+        let mut families = families;
+        families.sort_unstable();
+        expected.sort_unstable();
         assert_eq!(families, expected);
+        // The catalog names each release's product, so the pages it was read from
+        // can be told apart.
+        let products: Vec<&str> =
+            catalog["products"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
+        assert_eq!(products, ["Windows 10", "Windows 11"]);
+        for family in catalog["supportedReleases"].as_array().unwrap() {
+            let build = family["build"].as_u64().unwrap() as u32;
+            let product = family["product"].as_str().unwrap();
+            assert_eq!(product_for_build(build).map(|product| product.name), Some(product), "{build}");
+        }
+    }
+
+    /// Windows 10 is published on its own page, which carries no hotpatch
+    /// calendar, so a Windows 10 build never gains one.
+    #[test]
+    fn windows_10_reads_its_own_page_and_has_no_hotpatch_calendar() {
+        assert_eq!(
+            windows10().url,
+            "https://learn.microsoft.com/en-us/windows/release-health/release-information"
+        );
+        assert_eq!(windows10().hotpatch_calendar, None);
+        assert_eq!(windows10().families, &[(19045, "22H2")]);
+        assert_eq!(product_for_build(19045).map(|product| product.name), Some("Windows 10"));
+        assert_eq!(product_for_build(26100), None);
+        assert_eq!(release_name(19045), Some("22H2"));
+
+        // The 22H2 section is read for 19045, and a later section is not.
+        let page = "## Windows 10 release history\n\
+            **Version 22H2 (OS build 19045)**\n\
+            | Servicing option | Update type | Availability date | Build | KB article |\n\
+            | --- | --- | --- | --- | --- |\n\
+            | General Availability Channel | 2026-11 B | 2026-11-10 | 19045.7846 | [KB5131096](https://support.microsoft.com/help/5131096) |\n\
+            \n\
+            **Version 21H2 (OS build 19044)** - End of updates\n\
+            | Servicing option | Update type | Availability date | Build | KB article |\n\
+            | --- | --- | --- | --- | --- |\n\
+            | General Availability Channel | 2023-06 B | 2023-06-13 | 19044.3086 | [KB5021233](https://support.microsoft.com/help/5021233) |\n";
+        let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        assert_eq!(
+            parse_markdown(page, today, windows10()).unwrap(),
+            HashSet::from(["10.0.19045.7846".to_string()])
+        );
+
+        // The Windows 11 calendar is not the Windows 10 page's, so it adds nothing.
+        let with_calendar = format!(
+            "{page}\n## Windows 11 hotpatch calendar\n\
+            **Version 25H2 (OS build 26200)**\n\
+            | Month | Update type | Type | Availability date | Build | KB article |\n\
+            | --- | --- | --- | --- | --- | --- |\n\
+            | November | 2026.11 B | Hotpatch | 2026-11-10 | 26200.9911 | |\n"
+        );
+        assert!(!parse_hotpatches(&with_calendar, today, windows10()).unwrap().contains("10.0.26200.9911"));
+    }
+
+    /// A Windows 10 revision the catalog lists counts offline, and one it doesn't is
+    /// unknown rather than an Insider build.
+    #[test]
+    fn a_catalogued_windows_10_revision_counts_offline() {
+        let catalog: Catalog = serde_json::from_str(CATALOG).unwrap();
+        let newest = catalog
+            .releases
+            .iter()
+            .filter(|release| release.version.starts_with("10.0.19045."))
+            .max_by_key(|release| {
+                let mut parts = release.version.rsplit('.');
+                parts.next().and_then(|revision| revision.parse::<u32>().ok()).unwrap_or(0)
+            })
+            .expect("the catalog lists Windows 10 22H2 revisions");
+        let revision: u32 = newest.version.rsplit('.').next().unwrap().parse().unwrap();
+        assert_eq!(classify(19045, revision, "ge_release"), Status::Released);
+        let insider = "19045.1.amd64fre.rs_prerelease";
+        assert_eq!(classify(19045, revision, insider), Status::Preview);
+        assert_eq!(classify(19045, 0, "ge_release"), Status::Unknown);
     }
 
     #[test]
@@ -588,11 +715,11 @@ mod tests {
             | General Availability Channel | | 2026-09-01 | 26200.9278 | |";
         let today = NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
         assert_eq!(
-            parse_markdown(text, today).unwrap(),
+            parse_markdown(text, today, windows11()).unwrap(),
             HashSet::from(["10.0.26300.9457".into(), "10.0.26200.9278".into()])
         );
-        assert!(parse_markdown(&text.replace("26300.9457", "26200.9457"), today).is_err());
-        assert!(parse_markdown(text, NaiveDate::from_ymd_opt(2026, 9, 28).unwrap()).is_err());
+        assert!(parse_markdown(&text.replace("26300.9457", "26200.9457"), today, windows11()).is_err());
+        assert!(parse_markdown(text, NaiveDate::from_ymd_opt(2026, 9, 28).unwrap(), windows11()).is_err());
     }
 
     /// Microsoft's page as it lists hotpatches: the General Availability
@@ -651,7 +778,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
         let general = ["26300.9974", "26200.9974"];
         assert_eq!(
-            parse_markdown(HOTPATCH_PAGE, today).unwrap(),
+            parse_markdown(HOTPATCH_PAGE, today, windows11()).unwrap(),
             versions(&[&general[..], &["26300.9911", "26200.9106", "26200.9911", "26200.7092"]].concat()),
             "baseline rows, the announced month and 24H2 add nothing"
         );
@@ -660,16 +787,16 @@ mod tests {
             .replace("2026-11-10 | 26300.9911", "2026-11-25 | 26300.9911")
             .replace("2026-11-10 | 26200.9911", "2026-11-25 | 26200.9911");
         assert_eq!(
-            parse_markdown(&later, today).unwrap(),
+            parse_markdown(&later, today, windows11()).unwrap(),
             versions(&["26300.9974", "26200.9974", "26200.9106", "26200.7092"])
         );
         // A row of another kind, such as a preview, is left out.
         let preview =
             HOTPATCH_PAGE.replace("| Hotpatch | 2026-08-11", "| Hotpatch (Release Preview) | 2026-08-11");
-        assert!(!parse_markdown(&preview, today).unwrap().contains("10.0.26200.9106"));
+        assert!(!parse_markdown(&preview, today, windows11()).unwrap().contains("10.0.26200.9106"));
         // Without a calendar, the General Availability releases are all there is.
         let (without, _) = HOTPATCH_PAGE.split_once("## Windows 11 hotpatch calendar").unwrap();
-        assert_eq!(parse_markdown(without, today).unwrap(), versions(&general));
+        assert_eq!(parse_markdown(without, today, windows11()).unwrap(), versions(&general));
     }
 
     /// A calendar that can't be read adds nothing and takes nothing away:
@@ -692,11 +819,14 @@ mod tests {
                 "| November | Hotpatch | 2026-11-10 | 26200",
             ),
         ] {
-            assert_eq!(parse_markdown(&broken, today).unwrap(), general, "{broken}");
+            assert_eq!(parse_markdown(&broken, today, windows11()).unwrap(), general, "{broken}");
         }
         let without_general =
             HOTPATCH_PAGE.replace("General Availability Channel", "Release Preview Channel");
-        assert!(parse_markdown(&without_general, today).is_err(), "hotpatches alone are no release table");
+        assert!(
+            parse_markdown(&without_general, today, windows11()).is_err(),
+            "hotpatches alone are no release table"
+        );
     }
 
     /// The bundled catalog lists hotpatches apart from the General
@@ -710,9 +840,10 @@ mod tests {
         for hotpatch in &catalog.hotpatches {
             assert!(!general.contains(&hotpatch.version), "{}", hotpatch.version);
             assert!(
-                BUILD_FAMILIES
+                PRODUCTS
                     .iter()
-                    .any(|(build, _)| hotpatch.version.starts_with(&format!("10.0.{build}."))),
+                    .flat_map(|product| product.families.iter())
+                    .any(|(build, _)| { hotpatch.version.starts_with(&format!("10.0.{build}.")) }),
                 "{}",
                 hotpatch.version
             );
@@ -780,12 +911,21 @@ mod tests {
             **Version 24H2 (OS build 26100)**\n\
             | General Availability Channel | B | 2026-01-01 | 26200.9993 | KB |";
         let today = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
-        assert_eq!(parse_markdown(text, today).unwrap(), HashSet::from(["10.0.26200.7705".into()]));
-        assert!(parse_markdown("<html>unexpected response</html>", today).is_err());
-        assert!(parse_markdown(&text.replace("Servicing option", "Unexpected column"), today).is_err());
-        assert!(parse_markdown(&text.replace("support.microsoft.com", "example.com"), today).is_err());
-        assert!(parse_markdown(&text.replace("26200.7705", "26100.7705"), today).is_err());
-        assert!(parse_markdown(&text.replace("26200.7705", "26200.bad"), today).is_err());
-        assert!(parse_markdown(&text.replace("26200.9991", "26200.7705"), today).is_err());
+        assert_eq!(
+            parse_markdown(text, today, windows11()).unwrap(),
+            HashSet::from(["10.0.26200.7705".into()])
+        );
+        assert!(parse_markdown("<html>unexpected response</html>", today, windows11()).is_err());
+        assert!(
+            parse_markdown(&text.replace("Servicing option", "Unexpected column"), today, windows11())
+                .is_err()
+        );
+        assert!(
+            parse_markdown(&text.replace("support.microsoft.com", "example.com"), today, windows11())
+                .is_err()
+        );
+        assert!(parse_markdown(&text.replace("26200.7705", "26100.7705"), today, windows11()).is_err());
+        assert!(parse_markdown(&text.replace("26200.7705", "26200.bad"), today, windows11()).is_err());
+        assert!(parse_markdown(&text.replace("26200.9991", "26200.7705"), today, windows11()).is_err());
     }
 }

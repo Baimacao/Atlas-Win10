@@ -1,4 +1,5 @@
 @{
+    MinBuild    = 22000
     Name        = 'Restore Old Context Menu'
     Description = 'Uses the full classic context menu in Windows 11 instead of the compact one.'
     OnUpgrade   = 'Once'
